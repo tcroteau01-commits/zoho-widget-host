@@ -291,6 +291,17 @@ test('matching domains say so rather than showing a dash', () => {
   assert.ok(html.includes('same domain'));
 });
 
+test('a website with no email shows its own age, not "same domain"', () => {
+  // SITEAGE1: UW prospect checks arrive with a website and no contact email.
+  const html = P.render(Object.assign({}, BASE, { fraud: { domain: Object.assign(
+    {}, FRAUD.domain, { email_domain: '', email_domain_age_human: '', domain_age_human: '',
+      domain_mismatch: false, website_domain: 'swiftlogixs.com',
+      website_domain_age_human: '20 days ago' }) } }));
+  assert.ok(html.includes('20 days ago'));
+  assert.ok(!html.includes('same domain'));
+  assert.ok(!/Domains Match<\/div><div class="field-val">Yes/.test(html));
+});
+
 test('a VOIP number is flagged', () => {
   // Free, instant and disposable, where a landline takes an account. On a
   // corporate AP contact that is the classic tell.

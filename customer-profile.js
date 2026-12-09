@@ -828,7 +828,10 @@ function renderFraud(p) {
     body += '<div class="field-grid">' +
       field('Email Domain', d.email_domain ? esc(d.email_domain) : emptyDash()) +
       field('Website Domain', d.website_domain ? esc(d.website_domain) : emptyDash()) +
-      field('Domains Match', d.domain_mismatch ? '<span class="cp-flag">No</span>' : 'Yes') +
+      // SITEAGE1: with only one domain there is no pair to match, so a dash, not
+      // "Yes" (UW prospect checks arrive with a website and no email).
+      field('Domains Match', d.domain_mismatch ? '<span class="cp-flag">No</span>'
+            : (d.email_domain && d.website_domain ? 'Yes' : emptyDash())) +
       // 🚨 Aged SEPARATELY. One unlabelled "domain age" beside a mismatch reads
       // as if we had checked the pair; on YEARS TRADE the email domain was 2y7m
       // and the website domain six months, and only the second one mattered.
@@ -837,7 +840,7 @@ function renderFraud(p) {
               ? esc(d.email_domain_age_human || d.domain_age_human) : emptyDash()) +
       field('Website Domain Age', d.website_domain_age_human
             ? esc(d.website_domain_age_human)
-            : (d.domain_mismatch ? emptyDash()
+            : (d.domain_mismatch || !d.email_domain || !d.website_domain ? emptyDash()
                                  : '<span class="muted">same domain</span>')) +
       field('Disposable', d.disposable ? '<span class="cp-flag">Yes</span>' : 'No') +
       field('Email Valid', d.email_valid === false ? '<span class="cp-flag">No</span>'

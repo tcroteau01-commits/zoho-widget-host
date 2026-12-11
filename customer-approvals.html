@@ -2304,6 +2304,27 @@ function renderProfile(rec, payload) {
       });
     });
   });
+  // CREDITRDAP1: read the domains again (IPQS, then the domain registry for the
+  // age) and re-run the engine's suggestion when it was held for them.
+  root.querySelectorAll('[data-recheck-domains]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var undo = setProfileBusy(btn, 'Checking…');
+      fetch(BROKER_API_BASE + '/customer-profile/' + rec.ID + '/recheck-domains', {
+        method: 'POST', credentials: 'include'
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; })
+          .then(function(j) { return { ok: res.ok, j: j || {} }; });
+      }).then(function(r) {
+        if (!r.ok) { undo(); showToast(r.j.error || 'Could not re-check the domains'); return; }
+        showToast('Domains re-checked');
+        fetchProfile(rec);
+      }).catch(function(err) {
+        console.error('[CustomerApprovals] domain re-check failed', err);
+        undo();
+        showToast('Could not re-check the domains. Check your connection and try again.');
+      });
+    });
+  });
   root.querySelectorAll('[data-pull-report]').forEach(function(btn) {
     btn.addEventListener('click', function() {
       // Lock the whole profile, not just this button. A paid lookup that takes

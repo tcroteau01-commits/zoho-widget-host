@@ -302,6 +302,37 @@ test('a website with no email shows its own age, not "same domain"', () => {
   assert.ok(!/Domains Match<\/div><div class="field-val">Yes/.test(html));
 });
 
+// CREDITRDAP1 (Tom 2026-12-11, Belfiore Cheese): IPQS capped, no email age, and the
+// website column said "same domain" -- pointing at an age that did not exist.
+test('same domain with no email age says not checked, not "same domain"', () => {
+  const html = P.render(Object.assign({}, BASE, { fraud: { domain: Object.assign(
+    {}, FRAUD.domain, { domain_mismatch: false, website_domain: 'yearstrade.com',
+      email_domain_age_human: '', domain_age_human: '', website_domain_age_human: '',
+      risk: 'unknown', unknown: true }) } }));
+  assert.ok(!html.includes('same domain'));
+  assert.ok(html.includes('not checked'));
+});
+
+test('an age from the domain registry is labelled as such', () => {
+  const html = P.render(Object.assign({}, BASE, { fraud: { domain: Object.assign(
+    {}, FRAUD.domain, { email_domain_age_human: '10 years 9 months',
+      email_domain_age_source: 'registry' }) } }));
+  assert.ok(html.includes('10 years 9 months'));
+  assert.ok(html.includes('domain registry'));
+});
+
+test('disposable is a dash, not "No", when IPQS did not answer', () => {
+  const html = P.render(Object.assign({}, BASE, { fraud: { domain: Object.assign(
+    {}, FRAUD.domain, { disposable: false, unknown: true, risk: 'unknown' }) } }));
+  assert.ok(!/Disposable<\/div><div class="field-val">No/.test(html));
+});
+
+test('the domain checks carry a Re-check domains button', () => {
+  const html = P.render(Object.assign({}, BASE, { fraud: FRAUD }));
+  assert.ok(html.includes('data-recheck-domains'));
+  assert.ok(html.includes('Re-check domains'));
+});
+
 test('a VOIP number is flagged', () => {
   // Free, instant and disposable, where a landline takes an account. On a
   // corporate AP contact that is the classic tell.

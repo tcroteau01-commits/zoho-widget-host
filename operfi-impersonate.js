@@ -7,6 +7,13 @@
   var API_HOST = 'operfi-broker-api.onrender.com';
   var KEY = 'operfiImpersonate';
   var staff = false;          // set once /whoami confirms an OperFi admin
+  // SALESROLE1: set once /whoami says a SALES rep is on a client account. Sales
+  // see everything and change nothing, except on the OperFi Demo account.
+  var readOnly = false;
+  var RO_MSG = 'View only. Sales access can make changes only on the OperFi Demo account.';
+  // Writes that are not operational: signing out, training progress, dismissing
+  // a message. Mirrors the API's _SALES_HOUSEKEEPING_RULES.
+  var RO_ALLOWED = /\/(portal\/api\/logout|portal\/api\/training\/(progress|ack)|portal\/api\/courses\/(progress|watched)|portal\/api\/messages\/[^\/?]+\/ack|customer-noa\/seen)(\?|$)/;
 
   function target(){ try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
 
@@ -31,14 +38,124 @@
   var _fetch = window.fetch ? window.fetch.bind(window) : null;
   if (_fetch) {
     window.fetch = function (url, opts) {
+      if (readOnly && isBlockedWrite(url, opts)) {
+        toast();
+        return Promise.resolve(refusal());
+      }
       return _fetch(decorate(url), opts);
     };
+  }
+
+  // A write a sales rep cannot make, caught before it leaves the browser. The
+  // API refuses it anyway (403 sales_read_only); this keeps the widget from
+  // showing a half-finished save. Backend calls only: the API host, or a path
+  // on the shell's own origin (/portal/creator-write).
+  function isBlockedWrite(url, opts) {
+    var method = String((opts && opts.method) || 'GET').toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+    var u = typeof url === 'string' ? url : (url && url.url) || '';
+    if (/^(blob|data):/i.test(u)) return false;
+    var backend = u.indexOf(API_HOST) !== -1 || u.charAt(0) === '/' ||
+                  u.indexOf(location.origin) === 0;
+    if (!backend) return false;
+    return !RO_ALLOWED.test(u);
+  }
+
+  function refusal() {
+    var body = { error: RO_MSG, code: 'sales_read_only' };
+    var text = JSON.stringify(body);
+    if (typeof Response === 'function') {
+      try { return new Response(text, { status: 403, headers: { 'Content-Type': 'application/json' } }); }
+      catch (e) {}
+    }
+    return { ok: false, status: 403, json: function () { return Promise.resolve(body); },
+             text: function () { return Promise.resolve(text); } };
+  }
+
+  var toastTimer = null;
+  function toast() {
+    try {
+      var t = document.getElementById('operfi-ro-toast');
+      if (!t) {
+        t = document.createElement('div');
+        t.id = 'operfi-ro-toast';
+        t.setAttribute('role', 'status');
+        t.setAttribute('style', 'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:100001;background:#1f2a44;color:#fff;font:600 13px Inter,system-ui,sans-serif;padding:10px 16px;border-radius:8px;box-shadow:0 6px 20px rgba(16,24,40,.3)');
+        document.body.appendChild(t);
+      }
+      t.textContent = RO_MSG;
+      t.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { t.style.display = 'none'; }, 4000);
+    } catch (e) {}
+  }
+
+  // Which controls change something. The LABEL decides, because the widgets
+  // were never annotated: a control whose label starts with an action verb is a
+  // write; Export, Download, Search, Cancel, tabs and filters are not.
+  // data-write / data-view-ok override the label either way.
+  var WRITE_RE = /^[^A-Za-z]*(submit|save|add|create|new|delete|remove|approve|decline|reject|deny|send|resend|request|upload|edit|update|confirm|assign|reassign|invite|release|archive|apply|pay|fund|mark|attach|replace|change|deactivate|activate|enable|disable|reset|sign|import|dispatch|book|void|post|publish|transfer|withdraw|boost|override|accept|verify|link|unlink|retry|resubmit|duplicate|set|move|finish|complete|start|issue|generate|re-?check)\b/i;
+  var CONTROLS = 'button, input[type=submit], input[type=button], input[type=file], [role=button], a.btn, a.button';
+
+  function isWriteControl(el) {
+    if (el.closest && el.closest('#operfi-admin-bar, #operfi-ro-toast')) return false;
+    if (el.hasAttribute('data-view-ok')) return false;
+    if (el.hasAttribute('data-write')) return true;
+    if (el.tagName === 'INPUT' && el.type === 'file') return true;
+    var label = (el.getAttribute('aria-label') || el.textContent || el.value ||
+                 el.getAttribute('title') || '').trim();
+    return WRITE_RE.test(label);
+  }
+
+  function grayOut(el) {
+    if (el.getAttribute('data-operfi-ro') === '1') return;
+    if (!isWriteControl(el)) return;
+    el.setAttribute('data-operfi-ro', '1');
+    if ('disabled' in el) el.disabled = true;
+    el.setAttribute('aria-disabled', 'true');
+    el.title = RO_MSG;
+    el.style.opacity = '0.45';
+    el.style.cursor = 'not-allowed';
+  }
+
+  function sweep(root) {
+    if (!readOnly || !root || !root.querySelectorAll) return;
+    if (root.matches && root.matches(CONTROLS)) grayOut(root);
+    var els = root.querySelectorAll(CONTROLS);
+    for (var i = 0; i < els.length; i++) grayOut(els[i]);
+  }
+
+  function enterReadOnly() {
+    readOnly = true;
+    sweep(document.body);
+    // Widgets render rows and modals after load; gray those out as they appear.
+    // Label changes count too ("Loading..." becoming "Approve").
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var t = muts[i].target;
+          if (muts[i].type === 'characterData') t = t.parentElement;
+          if (t && t.closest) {
+            var c = t.closest(CONTROLS);
+            if (c) grayOut(c);
+          }
+          var added = muts[i].addedNodes || [];
+          for (var j = 0; j < added.length; j++) if (added[j].nodeType === 1) sweep(added[j]);
+        }
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+    // A link or div can't be disabled; stop its click before the widget sees it.
+    document.addEventListener('click', function (e) {
+      var c = e.target && e.target.closest && e.target.closest('[data-operfi-ro="1"]');
+      if (c) { e.preventDefault(); e.stopImmediatePropagation(); toast(); }
+    }, true);
   }
 
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
 
   function renderAdminBar(info) {
-    if (!info || !info.is_admin) return;
+    if (!info || !(info.is_admin || info.is_sales)) return;
+    var sales = !info.is_admin && !!info.is_sales;
     if (document.getElementById('operfi-admin-bar')) return;
     if (!document.getElementById('operfi-imp-style')) {
       var st = document.createElement('style');
@@ -59,7 +176,12 @@
     var curName = '';
     for (var i = 0; i < clients.length; i++) if (clients[i].contact_email === cur) curName = clients[i].name;
     bar.innerHTML =
-      '<span style="background:#f59e0b;color:#231a02;padding:2px 8px;border-radius:6px">&#128737; OPERFI ADMIN</span>'
+      (sales
+        ? '<span style="background:#38bdf8;color:#05202e;padding:2px 8px;border-radius:6px">OPERFI SALES</span>'
+          + (info.read_only
+            ? '<span style="background:#fee2e2;color:#7f1d1d;padding:2px 8px;border-radius:6px">VIEW ONLY</span>'
+            : '<span style="background:#dcfce7;color:#14532d;padding:2px 8px;border-radius:6px">DEMO: CHANGES ALLOWED</span>')
+        : '<span style="background:#f59e0b;color:#231a02;padding:2px 8px;border-radius:6px">&#128737; OPERFI ADMIN</span>')
       + '<span>Acting as:</span>'
       + '<input id="operfi-imp-search" placeholder="' + (curName ? esc(curName) : 'All clients') + '" '
       + 'style="flex:0 0 260px;padding:6px 10px;border-radius:6px;border:0;font:inherit" autocomplete="off">'
@@ -139,7 +261,7 @@
         if (!email) return;
         window.fetch('https://' + API_HOST + '/whoami?email=' + encodeURIComponent(email))
           .then(function (res) { return res.json(); })
-          .then(function (info) { staff = !!(info && info.is_admin); renderAdminBar(info); })
+          .then(apply)
           .catch(function () {});
       });
     } catch (e) {}
@@ -151,7 +273,16 @@
   var CLIENT_HINT = 'If this keeps happening, contact OperFi support.';
   function hint(staffText) { return staff ? staffText : CLIENT_HINT; }
 
+  // What /whoami said, applied: the bar for staff, view-only mode for a sales
+  // rep on anything but the demo account. Admins are never put in view-only.
+  function apply(info) {
+    staff = !!(info && (info.is_admin || info.is_sales));
+    renderAdminBar(info);
+    if (info && info.is_sales && !info.is_admin && info.read_only) enterReadOnly();
+  }
+
   window.OPERFI_IMP = { renderAdminBar: renderAdminBar, target: target, esc: esc, decorate: decorate,
+                        apply: apply, isReadOnly: function () { return readOnly; },
                         isStaff: function () { return staff; }, hint: hint, CLIENT_HINT: CLIENT_HINT };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

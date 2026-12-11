@@ -837,15 +837,26 @@ function renderFraud(p) {
       // and the website domain six months, and only the second one mattered.
       field('Email Domain Age',
             d.email_domain_age_human || d.domain_age_human
-              ? esc(d.email_domain_age_human || d.domain_age_human) : emptyDash()) +
+              ? esc(d.email_domain_age_human || d.domain_age_human) +
+                registryNote(d.email_domain_age_source) : emptyDash()) +
+      // CREDITRDAP1: "same domain" points at the email age, so it is only true
+      // when there IS one. Belfiore Cheese read "same domain" beside a dash.
       field('Website Domain Age', d.website_domain_age_human
-            ? esc(d.website_domain_age_human)
+            ? esc(d.website_domain_age_human) + registryNote(d.website_domain_age_source)
             : (d.domain_mismatch || !d.email_domain || !d.website_domain ? emptyDash()
-                                 : '<span class="muted">same domain</span>')) +
-      field('Disposable', d.disposable ? '<span class="cp-flag">Yes</span>' : 'No') +
+               : (d.email_domain_age_human || d.domain_age_human
+                  ? '<span class="muted">same domain</span>'
+                  : '<span class="muted">not checked</span>'))) +
+      // CREDITRDAP1: IPQS not answering is not "No".
+      field('Disposable', d.disposable ? '<span class="cp-flag">Yes</span>'
+            : (d.unknown ? emptyDash() : 'No')) +
       field('Email Valid', d.email_valid === false ? '<span class="cp-flag">No</span>'
             : (d.email_valid === true ? 'Yes' : emptyDash())) +
-      '</div>';
+      '</div>' +
+      // CREDITRDAP1: asks IPQS and the domain registry again, now. The hourly
+      // job does the same for any check held because IPQS did not answer.
+      '<div class="cp-recheck"><button type="button" class="btn cp-nudge" ' +
+      'data-recheck-domains="1">Re-check domains</button></div>';
   }
 
   var ph = f && f.phone;
@@ -1188,6 +1199,12 @@ function agingGrid(a) {
 // whether a reminder is allowed right now (can_nudge) by the store's own rules,
 // so the button is never offered on a click that would be refused; when it is
 // not allowed, the reason is shown in its place.
+// CREDITRDAP1: an age IPQS did not give came from the domain registry (RDAP).
+function registryNote(source) {
+  return source === 'registry'
+    ? ' <span class="muted">(domain registry)</span>' : '';
+}
+
 function nudgeControl(r) {
   var sent = r.reminders ? ' <span class="muted">&middot; ' + esc(String(r.reminders)) +
     (r.reminders === 1 ? ' reminder sent' : ' reminders sent') + '</span>' : '';
@@ -1690,6 +1707,7 @@ var CP_CSS = '' +
   '.cp-risk-ok{background:#e8f5e9;color:#2e7d32;}' +
   '.cp-risk-list{margin:6px 0 0;padding-left:18px;font-size:12px;color:#b25e00;}' +
   '.cp-nudge{margin-left:8px;padding:2px 10px;font-size:12px;}' +
+  '.cp-recheck{margin-top:8px;}.cp-recheck .cp-nudge{margin-left:0;}' +
   '.cp-doc-list{margin:4px 0 0;padding-left:18px;font-size:13px;line-height:1.7;}' +
   '.cp-aging{display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));' +
     'gap:8px;margin-top:10px;}' +

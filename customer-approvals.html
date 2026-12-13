@@ -4002,7 +4002,16 @@ function clearCustomerEvents(r, btn, msg, onCleared) {
       return { status: res.status, data: d };
     });
   }).then(function(rr) {
-    if (rr.status === 200) {
+    var kept = (rr.data && rr.data.kept) || [];
+    if (rr.status === 200 && kept.length) {
+      // ATTNHOLD1: the server cleared the rest but kept the new credit check,
+      // which only a decision clears. Keep it on screen rather than drop it.
+      applyCustomerEventsKept(r.ID, kept);
+      btn.disabled = false;
+      btn.textContent = origLabel;
+      if (msg) { msg.textContent = 'Reviewed. The credit check stays until you record a decision.'; msg.className = 'dec-msg'; }
+      showToast('Marked reviewed');
+    } else if (rr.status === 200) {
       applyCustomerEventsClear(r.ID, !!onCleared);
       if (onCleared) onCleared();
       showToast('Marked reviewed');
@@ -4099,6 +4108,28 @@ function applyCustomerEventsClear(subjectId, skipPanel) {
   }
 }
 if (typeof window !== 'undefined') { window.applyCustomerEventsClear = applyCustomerEventsClear; }
+
+// ATTNHOLD1: after a partial clear, the customer's list is exactly what the
+// server kept. The customer stays in Needs Attention, so the total is unchanged.
+function applyCustomerEventsKept(subjectId, kept) {
+  customerEventsBySubject[subjectId] = kept;
+  customerEventsCounts[subjectId] = kept.length;
+  buildChips();
+  applyFilters();
+  // Drop the cleared rows from whichever list is on screen (pane or profile),
+  // leaving the kept ones and the Mark reviewed button where they are.
+  var keep = {};
+  kept.forEach(function(ev) { keep[ev.summary || ''] = true; });
+  [['#ca-attn-events .ca-attn-event', '.ca-attn-event-summary'],
+   ['#cp-attn .cp-attn-event', '.cp-attn-summary']].forEach(function(sel) {
+    var rows = document.querySelectorAll(sel[0]);
+    for (var i = 0; i < rows.length; i++) {
+      var t = rows[i].querySelector(sel[1]);
+      if (!keep[t ? t.textContent : '']) rows[i].parentNode.removeChild(rows[i]);
+    }
+  });
+}
+if (typeof window !== 'undefined') { window.applyCustomerEventsKept = applyCustomerEventsKept; }
 
 // ── CREDITAPP1 — Application Details (every broker) + full submission ──────
 // Two more reads layered on the same submission the tracker above already

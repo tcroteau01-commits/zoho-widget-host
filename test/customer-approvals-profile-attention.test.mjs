@@ -101,3 +101,35 @@ test('a refused clear keeps the box and says why', async () => {
   assert.equal(d.getElementById('cp-attn-msg').textContent, 'Not allowed');
   assert.equal(btn.disabled, false);
 });
+
+// ATTNHOLD1: a new credit check stays until a decision clears it.
+const CHECK = { id: 'e3', subject_id: '4455', kind: 'credit_check_submitted',
+  summary: 'UW prospect credit check: KSI Professional llc', at: '2026-10-07T13:00:00+00:00' };
+
+function reply(status, body) {
+  return { status: status, text: function() { return Promise.resolve(JSON.stringify(body)); } };
+}
+
+test('Mark reviewed keeps the credit check the server kept, drops the rest', async () => {
+  const { w, d } = await boot({ events: [EVENTS[0], CHECK],
+    clearReply: reply(200, { count: 1, cleared: [EVENTS[0]], kept: [CHECK] }) });
+  d.querySelector('[data-attn-clear]').click();
+  await wait(30);
+  const box = d.getElementById('cp-attn');
+  assert.ok(box, 'box stays');
+  const rows = box.querySelectorAll('.cp-attn-event');
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].textContent.includes('UW prospect credit check'));
+  assert.ok(d.getElementById('cp-attn-msg').textContent.includes('until you record a decision'));
+  assert.equal(w.profileAttention({ ID: '4455' }).length, 1, 'state holds only the kept item');
+});
+
+test('Mark reviewed on only a new credit check shows why and keeps it', async () => {
+  const { d } = await boot({ events: [CHECK],
+    clearReply: reply(409, { count: 0, cleared: [], kept: [CHECK],
+      error: 'This customer needs a credit decision. Approve, deny or mark Pending Credit App to clear it from Needs Attention.' }) });
+  d.querySelector('[data-attn-clear]').click();
+  await wait(30);
+  assert.ok(d.getElementById('cp-attn'), 'box stays');
+  assert.ok(d.getElementById('cp-attn-msg').textContent.includes('needs a credit decision'));
+});

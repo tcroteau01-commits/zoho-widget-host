@@ -1716,14 +1716,21 @@ function renderCoiInsurance(v){
     _coiCol('Agent verified','good',a,diffs,{badge:known,empty:'No COI from the carrier\'s agent yet.',bottom:agentBottom+otherNote})+
     '</div>';
 }
+// Carrier switch race: reset the card on entry, and drop a response that lands after the
+// broker moved to another carrier (or after a newer load for the same one started).
+var _coiLoadSeq = 0;
 function loadCoiInsurance(){
   var el=document.getElementById('cp-coi-insurance');
-  var qs=new URLSearchParams({ email: brokerEmail, vendor_id: vendorId });
+  var vid=vendorId, seq=++_coiLoadSeq;
+  function stale(){ return vid!==vendorId || seq!==_coiLoadSeq; }
+  if(el) el.innerHTML='<div class="cp-coi-note">Loading insurance certificate…</div>';
+  var qs=new URLSearchParams({ email: brokerEmail, vendor_id: vid });
   try {
     return fetch(BROKER_API_BASE+'/carrier-coi?'+qs.toString())
       .then(function(r){ if(!r||!r.ok) throw new Error('HTTP '+(r&&r.status)); return r.json(); })
-      .then(function(body){ renderCoiInsurance((body&&body.insurance)||{}); })
+      .then(function(body){ if(stale()) return; renderCoiInsurance((body&&body.insurance)||{}); })
       .catch(function(err){
+        if(stale()) return;
         console.warn('carrier-coi: '+String(err));
         if(el) el.innerHTML='<div class="rec-label">Insurance Certificate (COI)</div><div class="cp-coi-note">Insurance certificate details are not available right now.</div>';
       });

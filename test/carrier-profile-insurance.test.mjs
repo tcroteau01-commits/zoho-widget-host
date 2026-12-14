@@ -248,3 +248,77 @@ test('save success is unaffected when fetch throws synchronously for the approva
   assert.equal(window.document.getElementById('cp-notes').value, '');
   assert.equal(window.document.getElementById('cp-rail-feedback').textContent, '');
 });
+
+// Carrier switch race: A's /carrier-coi response lands after the broker moved to carrier B.
+function deferredCoiWidget() {
+  const pending = {};
+  const w = makeWidget({
+    fetchImpl: (url) => {
+      if (!url.includes('/carrier-coi')) return null;
+      const vid = new URL(url).searchParams.get('vendor_id');
+      return new Promise((resolve, reject) => { pending[vid] = { resolve, reject }; });
+    },
+  });
+  const respond = (vid, view) => pending[vid].resolve({ ok: true, json: () => Promise.resolve({ insurance: view }) });
+  return { ...w, pending, respond };
+}
+
+function viewWithPolicy(policy) {
+  const v = clone(FIXTURE);
+  v.differences = [];
+  v.carrier_provided.lines[0].policy_number = policy;
+  v.agent_verified.lines[0].policy_number = policy;
+  return v;
+}
+
+test('switching carriers resets the card and a late response for A never lands on B', async () => {
+  const { window, pending, respond } = deferredCoiWidget();
+  window.brokerEmail = 'broker@op.com';
+  window.vendorId = 'A';
+  const loadA = window.loadCoiInsurance();
+  // A's earlier render must not linger once B starts loading.
+  window.renderCoiInsurance(viewWithPolicy('POLICY-A-OLD'));
+  window.vendorId = 'B';
+  const loadB = window.loadCoiInsurance();
+  assert.ok(!/POLICY-A/.test(card(window).textContent), 'B starts from a reset card');
+  assert.match(card(window).textContent, /Loading/);
+
+  respond('B', viewWithPolicy('POLICY-B'));
+  await loadB;
+  respond('A', viewWithPolicy('POLICY-A'));
+  await loadA;
+  const t = card(window).textContent;
+  assert.match(t, /POLICY-B/);
+  assert.ok(!/POLICY-A/.test(t), 'A\'s limits must never show on B');
+  assert.ok(pending.A && pending.B);
+});
+
+test('a late failure for A does not overwrite B\'s card', async () => {
+  const { window, pending, respond } = deferredCoiWidget();
+  window.brokerEmail = 'broker@op.com';
+  window.vendorId = 'A';
+  const loadA = window.loadCoiInsurance();
+  window.vendorId = 'B';
+  const loadB = window.loadCoiInsurance();
+  respond('B', viewWithPolicy('POLICY-B'));
+  await loadB;
+  pending.A.reject(new Error('timeout'));
+  await loadA;
+  const t = card(window).textContent;
+  assert.match(t, /POLICY-B/);
+  assert.ok(!/not available/i.test(t));
+});
+
+test('A response landing while B is still loading leaves B on the loading note', async () => {
+  const { window, respond } = deferredCoiWidget();
+  window.brokerEmail = 'broker@op.com';
+  window.vendorId = 'A';
+  const loadA = window.loadCoiInsurance();
+  window.vendorId = 'B';
+  window.loadCoiInsurance();
+  respond('A', viewWithPolicy('POLICY-A'));
+  await loadA;
+  const t = card(window).textContent;
+  assert.ok(!/POLICY-A/.test(t));
+  assert.match(t, /Loading/);
+});

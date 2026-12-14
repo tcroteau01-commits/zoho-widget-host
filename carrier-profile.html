@@ -217,6 +217,17 @@ html, body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-se
 .ind-pill.bad  { background: var(--of-red-soft); color: var(--of-red-text); }
 .ind-pill.warn { background: var(--of-amber-soft); color: #856404; }
 .ind-pill.neutral { background: var(--of-beige); color: var(--of-gray-700); }
+/* TMSONBOARD1 COI card: carrier provided vs agent verified */
+.cp-coi-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 26px; }
+@media (max-width: 640px) { .cp-coi-cols { grid-template-columns: 1fr; } }
+.cp-coi-col-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.cp-coi-line-title { font-size: 12px; font-weight: 700; color: var(--of-charcoal-soft); margin-top: 10px; }
+.cp-coi-row { display: grid; grid-template-columns: 90px 1fr; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--of-gray-100); font-size: 13px; }
+.cp-coi-row .k { color: var(--of-gray-500); font-size: 12px; }
+.cp-coi-diff { background: var(--of-amber-soft); }
+.cp-coi-diff .v { color: var(--of-amber-text); font-weight: 700; }
+.cp-coi-warn { background: var(--of-red-soft); color: var(--of-red-text); font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 6px; margin: 6px 0; }
+.cp-coi-note { font-size: 12px; color: var(--of-gray-700); margin: 6px 0; }
 .ind-info { cursor: help; color: var(--of-gray-500); font-size: 11px; margin-left: 5px; border-bottom: 1px dotted var(--of-gray-500); }
 
 /* Litigation Defense Checklist */
@@ -682,7 +693,7 @@ html, body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-se
 
   <details class="cp-accordion" id="cp-acc-insurance">
     <summary>Insurance <span id="cp-acc-insurance-pill" class="acc-summary-pill clean">Clean</span><span class="tag">FMCSA</span></summary>
-    <div class="cp-accordion-body"><div id="cp-vfacts-insurance"></div><div id="cp-insurance" class="indicators"></div><div id="cp-insurance-checklist" class="checklist-grid" style="margin-top:14px;"></div></div>
+    <div class="cp-accordion-body"><div id="cp-vfacts-insurance"></div><div id="cp-coi-insurance" class="card" style="box-shadow:none;border:1px solid var(--of-beige-line);margin-bottom:12px;"><div class="cp-coi-note">Loading insurance certificate…</div></div><div id="cp-insurance" class="indicators"></div><div id="cp-insurance-checklist" class="checklist-grid" style="margin-top:14px;"></div></div>
   </details>
 
   <details class="cp-accordion" id="cp-acc-safety">
@@ -1024,6 +1035,8 @@ function renderProfile(p) {
     .then(function(r){ return r.json(); })
     .then(function(p){ if (p && p.carriers && p.carriers[0]) renderNoaCard(p.carriers[0]); })
     .catch(function(){});
+  // Non-blocking COI card (TMSONBOARD1)
+  loadCoiInsurance();
   // Non-blocking carrier documents card
   cpFactored = !!((((p.vendor || {}).Factoring_Company) || '').toString().trim());
   loadCarrierDocs();
@@ -1632,6 +1645,92 @@ function renderInsurance(p){
   var _insBad=(p.carrierok&&p.carrierok.indicator_insurance===false); setAccPill('cp-acc-insurance-pill', _insBad?'flag':(p.carrierok&&p.carrierok.pending_insurance_cancellation?'caution':'clean'), _insBad?'Flag':(p.carrierok&&p.carrierok.pending_insurance_cancellation?'Caution':'Clean'));
 }
 
+// ── TMSONBOARD1: COI card (GET /carrier-coi) ────────────────────────────────
+// Two sources side by side: what the carrier uploaded on the setup form, and the COI the
+// carrier's insurance agent emailed us directly. The certificate holder is never shown
+// (it is not verification, and the API does not send it).
+var COI_LINE_LABEL = { auto_liability: 'Auto Liability', cargo: 'Cargo',
+  general_liability: 'General Liability', workers_comp: 'Workers Comp' };
+function _coiMoney(v){
+  var n=_num(v);
+  if(n==null) return v==null||v===''?'':String(v);
+  return '$'+Math.round(n).toLocaleString('en-US');
+}
+function _coiDay(v){ return v?String(v).slice(0,10):''; }
+function _coiCol(title, badgeCls, block, diffs, extra){
+  var h='<div class="cp-coi-col"><div class="cp-coi-col-head">'+
+    '<span class="ind-pill '+badgeCls+'">'+esc(title)+'</span>'+(extra.badge||'')+'</div>';
+  h+=extra.top||'';
+  if(!block){ return h+'<div class="cp-coi-note">'+esc(extra.empty)+'</div>'+(extra.bottom||'')+'</div>'; }
+  var a=block.agency||{};
+  if(a.name||a.phone) h+='<div class="cp-coi-note">Agency: '+esc([a.name,a.phone].filter(Boolean).join(', '))+'</div>';
+  (block.lines||[]).forEach(function(l){
+    function row(k, field, val){
+      var d=field && diffs.some(function(x){ return x.type===l.type && x.field===field; });
+      return '<div class="cp-coi-row'+(d?' cp-coi-diff':'')+'"'+(d?' data-field="'+esc(field)+'"':'')+'>'+
+        '<span class="k">'+esc(k)+'</span><span class="v">'+esc(val||'Not listed')+'</span></div>';
+    }
+    var st=l.status==='expired'?' <span class="ind-pill bad">Expired</span>':'';
+    h+='<div class="cp-coi-line-title">'+esc(COI_LINE_LABEL[l.type]||l.type||'Coverage')+st+'</div>'+
+      row('Insurer',null,l.insurer)+
+      row('Effective',null,_coiDay(l.effective_date))+
+      row('Expires','expiration_date',_coiDay(l.expiration_date))+
+      row('Amount','amount',_coiMoney(l.amount))+
+      row('Policy #','policy_number',l.policy_number);
+  });
+  if(!(block.lines||[]).length) h+='<div class="cp-coi-note">No coverage lines read.</div>';
+  if(block.reefer_breakdown===true) h+='<div class="cp-coi-note">Reefer breakdown coverage listed.</div>';
+  return h+(extra.bottom||'')+'</div>';
+}
+function renderCoiInsurance(v){
+  var el=document.getElementById('cp-coi-insurance'); if(!el) return;
+  v=v||{};
+  var c=v.carrier_provided, a=v.agent_verified, diffs=v.differences||[];
+  var head='<div class="rec-label">Insurance Certificate (COI)</div>';
+  if(!c && !a){
+    el.innerHTML=head+'<div class="cp-coi-note">No COI read yet.</div>'+
+      (v.other_received?'<div class="cp-coi-note">Received, not from the agent we asked.</div>':'');
+    return;
+  }
+  var warn='';
+  if(c){
+    if(c.read_failed) warn+='<div class="cp-coi-warn">The COI the carrier uploaded could not be read.</div>';
+    var im=c.insured_match;
+    if(im && im.match===false) warn+='<div class="cp-coi-warn">Insured name: '+esc(im.reason||'does not match the carrier')+'</div>';
+    (c.issues||[]).forEach(function(i){
+      if(/^edited\b/i.test(String(i))) warn+='<div class="cp-coi-warn">COI may have been edited: '+esc(String(i).replace(/^edited:\s*/i,''))+'</div>';
+    });
+  }
+  var top=diffs.length?'<div class="cp-coi-warn">'+diffs.length+(diffs.length===1?' field does':' fields do')+
+    ' not match between what the carrier provided and what the agent sent. Highlighted below.</div>':'';
+  var known=a&&a.agency&&a.agency.known?'<span class="ind-pill neutral">Known agency</span>':'';
+  var agentBottom='';
+  if(a){
+    if(a.received_at) agentBottom+='<div class="cp-coi-note">Received from the agent '+esc(_coiDay(a.received_at))+'.</div>';
+    // No broker-facing route serves the agent PDF yet; only say a copy exists when shared.
+    if(a.document_shared && a.document_id) agentBottom+='<div class="cp-coi-note">Agent copy on file at OperFi.</div>';
+  }
+  var otherNote=v.other_received?'<div class="cp-coi-note">Received, not from the agent we asked.</div>':'';
+  el.innerHTML=head+top+'<div class="cp-coi-cols">'+
+    _coiCol('Carrier provided','neutral',c,diffs,{top:warn,empty:'Nothing read from the setup form yet.'})+
+    _coiCol('Agent verified','good',a,diffs,{badge:known,empty:'No COI from the carrier\'s agent yet.',bottom:agentBottom+otherNote})+
+    '</div>';
+}
+function loadCoiInsurance(){
+  var el=document.getElementById('cp-coi-insurance');
+  var qs=new URLSearchParams({ email: brokerEmail, vendor_id: vendorId });
+  try {
+    return fetch(BROKER_API_BASE+'/carrier-coi?'+qs.toString())
+      .then(function(r){ if(!r||!r.ok) throw new Error('HTTP '+(r&&r.status)); return r.json(); })
+      .then(function(body){ renderCoiInsurance((body&&body.insurance)||{}); })
+      .catch(function(err){
+        console.warn('carrier-coi: '+String(err));
+        if(el) el.innerHTML='<div class="rec-label">Insurance Certificate (COI)</div><div class="cp-coi-note">Insurance certificate details are not available right now.</div>';
+      });
+  } catch(err) { console.warn('carrier-coi: '+String(err)); return Promise.resolve(); }
+}
+if (typeof window !== 'undefined') { window.renderCoiInsurance = renderCoiInsurance; window.loadCoiInsurance = loadCoiInsurance; }
+
 // ── Safety ─────────────────────────────────────────────────────────────────
 // CarrierOK returns OOS rates as fractions (0.238 == 23.8%); display ×100.
 function _benchBar(title, selfFrac, avgFrac){
@@ -2098,6 +2197,17 @@ function buildDecisionPayload(){
   d.Risk_Snapshot1 = JSON.stringify((profilePayload && profilePayload.risk) || {});
   return d;
 }
+// TMSONBOARD1: tell the API a decision was saved so a TMS partner waiting on approval gets the
+// carrier record. The API re-reads the decision from Creator, so this approves nothing itself.
+// Fire-and-forget: it must never block, delay or change the save; failures go to the console.
+function cpNotifyApproved(coiViewed){
+  try {
+    var pr=fetch(BROKER_API_BASE+'/carrier-approved', { method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body:JSON.stringify({ email: brokerEmail, vendor_id: vendorId, coi_viewed: !!coiViewed }) });
+    if(pr && typeof pr.catch==='function') pr.catch(function(err){ console.warn('carrier-approved: '+String(err)); });
+  } catch(err) { console.warn('carrier-approved: '+String(err)); }
+}
 function submitDecision(){
   var fb=document.getElementById('cp-rail-feedback'); if(fb) fb.textContent='';
   if(!checklistComplete()){ if(fb) fb.textContent='Complete the checklist before recording a decision.'; return; }
@@ -2115,6 +2225,8 @@ function submitDecision(){
     .then(function(res){
       if(res&&(res.code===3000||(res.result&&res.result.length))){
         var notes=document.getElementById('cp-notes'); if(notes) notes.value='';
+        // Before the reload: renderChecklist resets cpViewedTypes.
+        cpNotifyApproved(!!cpViewedTypes.coi);
         return loadProfile(true).then(function(){
           // Deliberately NOT touching sb.disabled here: a successful save resets the
           // checklist, and updateDecisionGate() (run during this reload's re-render)

@@ -1422,33 +1422,76 @@ function buildNoaPayload() {
   return d;   // FV_Client_ID is derived server-side; DOT/Carrier_Name are set above for Add New Carrier.
 }
 
+// NOADOC1. The Creator record a failed submission left behind, so submitting
+// again finishes it instead of adding a duplicate. `key` is the whole payload
+// plus the broker: change the carrier, the factor or the account and it is a
+// different submission.
+var pendingNoa = null;   // { key, id }
+
+// true only when the server confirms the file is on the record. Creator file
+// fields overwrite, so the one retry cannot duplicate anything.
 function _postDoc(recordId, file, field) {
-  var fd = new FormData();
-  fd.append('record_id', recordId);
-  fd.append('field_name', field);
-  fd.append('report_name', 'NOA_LOR_Updates_Report');
-  fd.append('file', file, file.name);
-  return fetch(BROKER_API_BASE + '/upload-doc', { method: 'POST', body: fd })
-    .then(function (r) { return r.json(); })
-    .catch(function () { return null; });
+  var send = function () {
+    var fd = new FormData();
+    fd.append('record_id', recordId);
+    fd.append('field_name', field);
+    fd.append('report_name', 'NOA_LOR_Updates_Report');
+    fd.append('file', file, file.name);
+    return fetch(BROKER_API_BASE + '/upload-doc', { method: 'POST', body: fd });
+  };
+  return send().catch(send).then(function (r) {
+    if (r.ok === false) return false;
+    return r.json().then(function (b) {
+      return !!b && (b.code === undefined || String(b.code) === '3000');
+    });
+  }).catch(function (e) {
+    try { console.warn('[noa] upload failed', field, String(e)); } catch (_) {}
+    return false;
+  });
 }
 
-function uploadNoaDoc(recordId) {
-  if (!recordId) return Promise.resolve();
+// The files this submission must carry, in upload order.
+function noaDocJobs() {
   var jobs = [];
   if (selectedType === 'Factoring Company Change') {
     // Sequential, LOR first: Creator file-field writes drop under a parallel lock.
-    if (selectedLorFile) jobs.push([selectedLorFile, 'NOA_or_LOR_Upload']);
-    if (selectedNewNoaFile) jobs.push([selectedNewNoaFile, 'New_NOA']);
+    if (selectedLorFile) jobs.push({ file: selectedLorFile, field: 'NOA_or_LOR_Upload' });
+    if (selectedNewNoaFile) jobs.push({ file: selectedNewNoaFile, field: 'New_NOA' });
   } else if (selectedDocFile) {
-    jobs.push([selectedDocFile, 'NOA_or_LOR_Upload']);
+    jobs.push({ file: selectedDocFile, field: 'NOA_or_LOR_Upload' });
   }
   if (selectedType === 'LOR Update' && lorBankChoice === 'yes' && selectedBankDocFile) {
-    jobs.push([selectedBankDocFile, 'Banking_Document_Upload']);
+    jobs.push({ file: selectedBankDocFile, field: 'Banking_Document_Upload' });
   }
-  return jobs.reduce(function (chain, job) {
-    return chain.then(function () { return _postDoc(recordId, job[0], job[1]); });
-  }, Promise.resolve());
+  return jobs;
+}
+
+// Read every file into memory BEFORE anything is created. A browser can refuse
+// to send a picked file (moved, changed or cloud-only since it was picked);
+// reading it first finds that out while there is nothing to undo, and the copy
+// cannot go stale mid-submit. Same idea as FILECOPY1 on the carrier setup page.
+// Resolves { jobs } or { unreadable: file name }.
+function readNoaDocs(jobs) {
+  return Promise.all(jobs.map(function (job) {
+    if (typeof job.file.arrayBuffer !== 'function') return job;
+    return job.file.arrayBuffer().then(function (buf) {
+      return { field: job.field, file: new File([buf], job.file.name, { type: job.file.type || '' }) };
+    }, function () { return { unreadable: job.file.name }; });
+  })).then(function (read) {
+    var bad = read.filter(function (j) { return j.unreadable; })[0];
+    return bad ? { unreadable: bad.unreadable } : { jobs: read };
+  });
+}
+
+// Resolves '' when every file landed, else the name of the first that did not.
+function uploadNoaDoc(recordId, jobs) {
+  if (!recordId) return Promise.resolve('');
+  return (jobs || noaDocJobs()).reduce(function (chain, job) {
+    return chain.then(function (failed) {
+      if (failed) return failed;
+      return _postDoc(recordId, job.file, job.field).then(function (ok) { return ok ? '' : job.file.name; });
+    });
+  }, Promise.resolve(''));
 }
 
 function runEngine(recordId) {
@@ -1543,8 +1586,21 @@ function submitNoa() {
   // doesn't look frozen while it runs.
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="btn-spinner"></span>Submitting…'; }
   var data = buildNoaPayload();
-  return ZOHO.CREATOR.DATA.addRecords({ app_link_name: 'funding-portal', form_name: 'NOA_LOR_Updates', payload: { data: data } })
+  var key = JSON.stringify([brokerEmail, data]);
+  var jobs = [];
+  var STOPPED = {};   // fail() already told the broker; later steps do nothing
+  return readNoaDocs(noaDocJobs())
+    .then(function(read){
+      if (read.unreadable) {
+        fail('We couldn\'t open "' + read.unreadable + '", so this has not been submitted. Please attach the file again and resubmit.');
+        return STOPPED;
+      }
+      jobs = read.jobs;
+      if (pendingNoa && pendingNoa.key === key) return { code: 3000, data: { ID: pendingNoa.id } };
+      return ZOHO.CREATOR.DATA.addRecords({ app_link_name: 'funding-portal', form_name: 'NOA_LOR_Updates', payload: { data: data } });
+    })
     .then(function(res){
+      if (res === STOPPED) return;
       // Creator returns an add in two shapes: unwrapped {code:3000, data:{ID}},
       // or wrapped {code:3000, result:[{code:3000, data:{ID}, message}]}. In the
       // wrapped shape the id is at result[0].data.ID -- never result[0].ID. Read
@@ -1587,14 +1643,26 @@ function submitNoa() {
         fail('Submission failed: ' + msg + raw);
         return;
       }
-      return uploadNoaDoc(recId)
-        .then(function(){ return runEngine(recId); })
+      pendingNoa = { key: key, id: recId };
+      return uploadNoaDoc(recId, jobs)
+        .then(function(failedName){
+          if (failedName) {
+            fail('"' + failedName + '" did not upload, so this has not been submitted. Please attach the file again and resubmit.');
+            return STOPPED;
+          }
+          return runEngine(recId);
+        })
         .then(function(engRes){
+          if (engRes === STOPPED) return;
+          // The server found no document on the record: its message is the
+          // whole instruction, and nothing was processed.
+          if (engRes && engRes.code === 'document_missing') { fail(engRes.message); return; }
           // The engine reports CRM/scope problems as { ok:false, message }.
           if (engRes && engRes.ok === false) {
             fail('Submitted, but processing failed: ' + (engRes.message || engRes.status || 'engine error'));
             return;
           }
+          pendingNoa = null;
           dnuOverrideArmed = false;
           dnuOverrideReason = '';
           if (typeof showTrack === 'function') showTrack();
@@ -1612,7 +1680,9 @@ function wireDropzone(zoneId, inputId, setFile) {
     if (t && f) t.textContent = f.name;
     zone.classList.toggle('has-file', !!f);
   };
-  zone.onclick = function () { input.click(); };
+  // Cleared first: choosing the same file again fires no change event otherwise,
+  // and a retry would resend the stale one. Cancelling keeps the current pick.
+  zone.onclick = function () { try { input.value = ''; } catch (_) {} input.click(); };
   input.onchange = function () { var f = input.files && input.files[0]; setFile(f || null); paint(f); };
   zone.ondragover = function (e) { e.preventDefault(); zone.classList.add('dragover'); };
   zone.ondragleave = function () { zone.classList.remove('dragover'); };

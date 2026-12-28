@@ -643,6 +643,27 @@ function trend(now, before, fmt) {
          esc(size) + ' from ' + f(before) + ')</span>';
 }
 
+// CSDOMAIN1: the website and phone Creditsafe has on file. The phone is the callback
+// number because it came from Creditsafe, not from whoever filled in the credit
+// check -- on Leading Edge Telecom (2026-12-22) it reaches the real company.
+function formatPhone(d) {
+  d = String(d || '').replace(/\D/g, '');
+  if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+  return d.length === 10 ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : d;
+}
+
+function reportContactHtml(s) {
+  var sites = (s.websites || []).filter(Boolean);
+  if (!sites.length && !s.company_phone) return '';
+  return '<div class="field-grid cp-report-contact">' +
+    field('Website on Creditsafe', sites.length ? esc(sites.join(', ')) : emptyDash()) +
+    field('Callback Phone (Creditsafe)', s.company_phone
+      ? esc(formatPhone(s.company_phone)) +
+        ' <span class="muted">Call this number, not the one on the submission.</span>'
+      : emptyDash()) +
+  '</div>';
+}
+
 function renderSummary(p) {
   var s = p.summary;
   var body;
@@ -666,7 +687,7 @@ function renderSummary(p) {
   var aboutHtml = s.company_name
     ? '<div class="cp-report-about"><strong>' + esc(s.company_name) + '</strong>' +
         (s.company_address ? ' <span class="muted">' + esc(s.company_address) + '</span>' : '') +
-      '</div>'
+      '</div>' + reportContactHtml(s)
     : '';
   if (!s.scored) {
     // Not Rated is a real answer from a real report, not a missing one.
